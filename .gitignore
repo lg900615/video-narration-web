@@ -1,0 +1,34 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+.env
+data/uploads/
+data/outputs/
+# 体积大，用 npm run ffmpeg:install 下载到本地
+tools/ffmpeg/bin/
+# 本地声音克隆环境与模型缓存（models 体积很大，不进仓库）
+tools/voice-clone/.venv/
+tools/voice-clone/models/
+tools/voice-clone/_stub_tsg/
+tools/voice-clone/**/__pycache__/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
