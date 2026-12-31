@@ -81,6 +81,9 @@ export async function synthesizeScriptWithClone(script, videoPath, outWav, opts 
       '24000',
       '-t',
       '15',
+      // 参考轨去低频、抬响度，克隆音色更稳
+      '-af',
+      'highpass=f=80,dynaudnorm=f=75:g=10',
       refWav,
     ]);
 
@@ -96,7 +99,14 @@ export async function synthesizeScriptWithClone(script, videoPath, outWav, opts 
           ref: refWav,
           refText,
           speed: 1,
-          nfe: 8,
+          // 页面可配；也可用环境变量 CLONE_NFE 兜底
+          nfe: Math.max(
+            4,
+            Math.min(
+              32,
+              Number(opts.nfe) || Number(process.env.CLONE_NFE) || 8
+            )
+          ),
           items: cues.map((c, i) => ({ text: c.text, out: segments[i] })),
         },
         null,
@@ -104,11 +114,13 @@ export async function synthesizeScriptWithClone(script, videoPath, outWav, opts 
       ),
       'utf8'
     );
-    // 加载约数分钟 + 每句 CPU 约 10~25 分钟；按句数放宽，上限 6 小时
+    // 绝对上限放宽；真正掐断靠「无进度空闲超时」，避免还在跑就被杀
     const timeoutMs = Math.min(
-      6 * 60 * 60 * 1000,
-      Math.max(90 * 60 * 1000, cues.length * 30 * 60 * 1000)
+      12 * 60 * 60 * 1000,
+      Math.max(3 * 60 * 60 * 1000, cues.length * 60 * 60 * 1000)
     );
+    // 单句推理中途往往无日志；空闲超时需大于「最慢单句」
+    const idleTimeoutMs = 150 * 60 * 1000;
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
     if (onProgress) {
       onProgress({
@@ -117,37 +129,44 @@ export async function synthesizeScriptWithClone(script, videoPath, outWav, opts 
         message: `加载克隆模型（共 ${cues.length} 句）…`,
       });
     }
-    await runInferJob(jobPath, timeoutMs, (p) => {
-      if (!onProgress || !p) return;
-      if (p.kind === 'load') {
-        onProgress({
-          percent: Math.min(18, 8 + (p.loaded || 0) / 40),
-          stage: 'clone-load',
-          message: p.message || '加载克隆模型…',
-        });
-        return;
+    await runInferJob(
+      jobPath,
+      { hardTimeoutMs: timeoutMs, idleTimeoutMs },
+      (p) => {
+        if (!onProgress || !p) return;
+        if (p.kind === 'load') {
+          onProgress({
+            percent: Math.min(18, 8 + (p.loaded || 0) / 40),
+            stage: 'clone-load',
+            message: p.message || '加载克隆模型…',
+          });
+          return;
+        }
+        if (p.kind === 'item' && p.total > 0) {
+          const done = Math.max(0, Number(p.index) || 0);
+          const total = Number(p.total) || 1;
+          // 句间进度：模型加载后约 20%→92%
+          const percent = 20 + Math.round((done / total) * 72);
+          onProgress({
+            percent,
+            stage: 'clone-infer',
+            message:
+              done >= total
+                ? `配音完成 ${total}/${total}`
+                : `克隆配音 ${Math.min(done + 1, total)}/${total}：${p.preview || '…'}`,
+          });
+        }
       }
-      if (p.kind === 'item' && p.total > 0) {
-        const done = Math.max(0, Number(p.index) || 0);
-        const total = Number(p.total) || 1;
-        // 句间进度：模型加载后约 20%→92%
-        const percent = 20 + Math.round((done / total) * 72);
-        onProgress({
-          percent,
-          stage: 'clone-infer',
-          message:
-            done >= total
-              ? `配音完成 ${total}/${total}`
-              : `克隆配音 ${Math.min(done + 1, total)}/${total}：${p.preview || '…'}`,
-        });
-      }
-    });
+    );
 
     if (onProgress) {
       onProgress({ percent: 94, stage: 'clone-mix', message: '正在按时间轴混音…' });
     }
     await fs.mkdir(path.dirname(outWav), { recursive: true });
-    await mixTimeline(ffmpeg, segments, cues, duration, outWav);
+    await mixTimeline(ffmpeg, segments, cues, duration, outWav, {
+      fitCueWindow: opts.fitCueWindow !== false,
+      voiceGain: Number(opts.voiceGain) || 1.4,
+    });
     if (onProgress) {
       onProgress({ percent: 100, stage: 'clone-done', message: '克隆配音完成' });
     }
@@ -157,20 +176,30 @@ export async function synthesizeScriptWithClone(script, videoPath, outWav, opts 
   }
 }
 
-function runInferJob(jobPath, timeoutMs, onLineProgress) {
+function runInferJob(jobPath, timeouts, onLineProgress) {
+  const hardTimeoutMs =
+    typeof timeouts === 'number'
+      ? timeouts
+      : Number(timeouts?.hardTimeoutMs) || 12 * 60 * 60 * 1000;
+  const idleTimeoutMs =
+    typeof timeouts === 'number'
+      ? hardTimeoutMs
+      : Number(timeouts?.idleTimeoutMs) || 150 * 60 * 1000;
   return new Promise(async (resolve, reject) => {
     const ffmpegBin = await resolveFfmpegBin('ffmpeg');
     const ffmpegDir = ffmpegBin ? path.dirname(ffmpegBin) : '';
     const pathEnv = ffmpegDir
       ? `${ffmpegDir}${path.delimiter}${process.env.PATH || ''}`
       : process.env.PATH;
-    const child = spawn(VENV_PY, [INFER_PY, '--job', jobPath], {
+    const startedAt = Date.now();
+    const child = spawn(VENV_PY, ['-u', INFER_PY, '--job', jobPath], {
       windowsHide: true,
       cwd: path.join(ROOT, 'tools', 'voice-clone'),
       env: {
         ...process.env,
         PATH: pathEnv,
         PYTHONUTF8: '1',
+        PYTHONUNBUFFERED: '1',
         HF_ENDPOINT: process.env.HF_ENDPOINT || 'https://hf-mirror.com',
         HF_HUB_DISABLE_SYMLINKS_WARNING: '1',
         HF_HUB_ENABLE_HF_TRANSFER: '0',
@@ -178,6 +207,37 @@ function runInferJob(jobPath, timeoutMs, onLineProgress) {
     });
     let outBuf = '';
     let lineBuf = '';
+    let settled = false;
+    let idleTimer = null;
+
+    const clearTimers = () => {
+      if (hardTimer) clearTimeout(hardTimer);
+      if (idleTimer) clearTimeout(idleTimer);
+    };
+
+    const failTimeout = (kind) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      child.kill('SIGKILL');
+      const waited = Math.round((Date.now() - startedAt) / 60000);
+      reject(
+        new Error(
+          kind === 'idle'
+            ? `本地声音克隆超时（约 ${waited} 分钟无新进度）。CPU 单句可能要十几～几十分钟；可缩短旁白句数，或换 NVIDIA GPU。`
+            : `本地声音克隆超时（已等待 ${waited} 分钟，达到上限）。CPU 很慢：请缩短旁白句数，或换有 NVIDIA 显卡的机器。`
+        )
+      );
+    };
+
+    const bumpIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => failTimeout('idle'), idleTimeoutMs);
+    };
+
+    const hardTimer = setTimeout(() => failTimeout('hard'), hardTimeoutMs);
+    bumpIdle();
+
     const feed = (chunk) => {
       const text = chunk.toString();
       outBuf += text;
@@ -185,25 +245,22 @@ function runInferJob(jobPath, timeoutMs, onLineProgress) {
       const parts = lineBuf.split(/\r?\n/);
       lineBuf = parts.pop() || '';
       for (const line of parts) {
+        if (line.trim()) bumpIdle();
         parseInferProgressLine(line, onLineProgress);
       }
     };
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(
-        new Error(
-          `本地声音克隆超时（已等待 ${Math.round(timeoutMs / 60000)} 分钟）。CPU 很慢：可缩短旁白句数，或换有 NVIDIA 显卡的机器。`
-        )
-      );
-    }, timeoutMs);
     child.stdout.on('data', feed);
     child.stderr.on('data', feed);
     child.on('error', (err) => {
-      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      clearTimers();
       reject(err);
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      clearTimers();
       if (lineBuf.trim()) parseInferProgressLine(lineBuf, onLineProgress);
       if (code === 0) resolve(outBuf);
       else {
@@ -293,7 +350,10 @@ function summarizeInferFailure(outBuf, code) {
   return tail || `exit ${code}`;
 }
 
-async function mixTimeline(ffmpeg, segments, cues, durationSec, outWav) {
+async function mixTimeline(ffmpeg, segments, cues, durationSec, outWav, mixOpts = {}) {
+  const fitCueWindow = mixOpts.fitCueWindow !== false;
+  const segGain = Math.max(0.5, Math.min(3, Number(mixOpts.voiceGain) || 1.4));
+  const ffprobe = await resolveFfmpegBin('ffprobe');
   const args = [
     '-hide_banner',
     '-loglevel',
@@ -312,12 +372,31 @@ async function mixTimeline(ffmpeg, segments, cues, durationSec, outWav) {
   let fc = '';
   const mixInputs = ['[0:a]'];
   for (let i = 0; i < segments.length; i++) {
-    const delayMs = Math.round(Math.max(0, cues[i].startSec) * 1000);
+    const cue = cues[i] || { startSec: 0, endSec: 2 };
+    const delayMs = Math.round(Math.max(0, cue.startSec) * 1000);
+    const slot = Math.max(0.6, (cue.endSec || cue.startSec + 2) - cue.startSec);
+    let segDur = 0;
+    if (ffprobe && fitCueWindow) {
+      try {
+        segDur = await probeDuration(ffprobe, segments[i]);
+      } catch {
+        segDur = 0;
+      }
+    }
+    const chain = ['aresample=44100', 'aformat=channel_layouts=mono'];
+    if (fitCueWindow && segDur > slot * 1.05) {
+      const tempo = Math.min(1.5, Math.max(1.05, segDur / slot));
+      chain.push(...atempoChain(tempo));
+      const trimEnd = slot.toFixed(3);
+      chain.push(`atrim=0:${trimEnd}`, 'asetpts=PTS-STARTPTS');
+    }
+    chain.push(`adelay=${delayMs}|${delayMs}`, `volume=${segGain.toFixed(3)}`);
     const label = `a${i + 1}`;
-    fc += `[${i + 1}:a]adelay=${delayMs}|${delayMs}[${label}];`;
+    fc += `[${i + 1}:a]${chain.join(',')}[${label}];`;
     mixInputs.push(`[${label}]`);
   }
-  fc += `${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=0:normalize=0[aout]`;
+  fc += `${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=0:normalize=0[amixed];`;
+  fc += `[amixed]dynaudnorm=f=75:g=15,alimiter=limit=0.95[aout]`;
   args.push(
     '-filter_complex',
     fc,
@@ -330,4 +409,22 @@ async function mixTimeline(ffmpeg, segments, cues, durationSec, outWav) {
     outWav
   );
   await runCommand(ffmpeg, args, 300_000);
+}
+
+/** atempo 单次只支持 0.5~2.0，更快时拆成多级。 */
+function atempoChain(tempo) {
+  let t = Number(tempo) || 1;
+  const parts = [];
+  while (t > 2.0) {
+    parts.push('atempo=2.0');
+    t /= 2.0;
+  }
+  while (t < 0.5) {
+    parts.push('atempo=0.5');
+    t /= 0.5;
+  }
+  if (Math.abs(t - 1) > 0.01) {
+    parts.push(`atempo=${t.toFixed(3)}`);
+  }
+  return parts;
 }

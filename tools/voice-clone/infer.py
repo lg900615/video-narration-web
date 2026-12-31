@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import wave
 from pathlib import Path
 
@@ -367,19 +368,35 @@ def main() -> int:
 
     if nfe <= 0:
         nfe = 8 if str(getattr(tts, "device", "cpu")) == "cpu" else 32
-    print(f"batch items={len(items)} nfe={nfe} speed={speed}")
+    print(f"batch items={len(items)} nfe={nfe} speed={speed}", flush=True)
 
     for i, item in enumerate(items):
         text = str(item.get("text") or "").strip()
         out = Path(str(item.get("out") or ""))
         if not text or not out:
-            print(f"skip bad item {i}", file=sys.stderr)
+            print(f"skip bad item {i}", file=sys.stderr, flush=True)
             continue
-        print(f"[{i + 1}/{len(items)}] gen: {text[:40]}...")
-        synthesize_one(tts, ref, ref_text, text, out, speed, nfe)
-        print(f"OK {out}")
+        print(f"[{i + 1}/{len(items)}] gen: {text[:40]}...", flush=True)
+        stop_hb = threading.Event()
 
-    print(f"DONE count={len(items)}")
+        def _heartbeat() -> None:
+            mins = 0
+            while not stop_hb.wait(300):
+                mins += 5
+                print(
+                    f"[{i + 1}/{len(items)}] still working ~{mins} min...",
+                    flush=True,
+                )
+
+        hb = threading.Thread(target=_heartbeat, daemon=True)
+        hb.start()
+        try:
+            synthesize_one(tts, ref, ref_text, text, out, speed, nfe)
+        finally:
+            stop_hb.set()
+        print(f"OK {out}", flush=True)
+
+    print(f"DONE count={len(items)}", flush=True)
     return 0
 
 

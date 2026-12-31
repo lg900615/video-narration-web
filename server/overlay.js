@@ -27,11 +27,15 @@ export async function burnNarrationOntoVideo(options) {
     customVoicePath = null, // 自定义音轨整段替换
     cloneRefPath = null, // 克隆参考音色
     cloneRefText = '',
+    cloneNfe = 8,
+    voiceGain = 1.4,
+    fitCueWindow = true,
     audioMode = 'replace', // replace | mix
     videoVolume = 0.15,
     audioVolume = 1.0,
     onProgress = null,
   } = options;
+  const gain = Math.max(0.5, Math.min(3, Number(voiceGain) || 1.4));
   const report = (percent, stage, message) => {
     if (typeof onProgress === 'function') {
       onProgress({ percent, stage, message });
@@ -68,6 +72,9 @@ export async function burnNarrationOntoVideo(options) {
     const cloned = await synthesizeScriptWithClone(script, sourceVideo, ttsPath, {
       refAudio: cloneRefPath,
       refText: cloneRefText,
+      nfe: cloneNfe,
+      fitCueWindow,
+      voiceGain: gain,
       onProgress: (p) => {
         if (!p) return;
         // 克隆占成片进度的约 55%→88%
@@ -125,10 +132,10 @@ export async function burnNarrationOntoVideo(options) {
   } else if (audioMode === 'mix' && originalHasAudio) {
     usedAudioMode = 'mix';
     const vv = clamp01(videoVolume);
-    const av = clamp01(audioVolume);
+    const av = clamp01(audioVolume) * gain;
     args.push(
       '-filter_complex',
-      `[0:a]volume=${vv.toFixed(3)}[a0];[1:a]volume=${av.toFixed(3)}[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]`,
+      `[0:a]volume=${vv.toFixed(3)}[a0];[1:a]dynaudnorm=f=75:g=15,volume=${av.toFixed(3)},alimiter=limit=0.95[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]`,
       '-map',
       '0:v:0',
       '-map',
@@ -145,10 +152,12 @@ export async function burnNarrationOntoVideo(options) {
   } else {
     usedAudioMode = originalHasAudio ? 'replace' : 'replace(no-original)';
     args.push(
+      '-filter_complex',
+      `[1:a]dynaudnorm=f=75:g=15,volume=${gain.toFixed(3)},alimiter=limit=0.95[aout]`,
       '-map',
       '0:v:0',
       '-map',
-      '1:a:0',
+      '[aout]',
       '-c:v',
       doSubs ? 'libx264' : 'copy',
       ...(doSubs ? ['-preset', 'veryfast'] : []),

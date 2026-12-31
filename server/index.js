@@ -224,6 +224,9 @@ app.post('/api/narration/video', uploadVideoAndVoice, async (req, res) => {
     };
 
     const cloneRefText = String(req.body?.cloneRefText || '').trim();
+    const cloneNfe = Math.max(4, Math.min(32, Number(req.body?.cloneNfe) || 8));
+    const voiceGain = Math.max(0.5, Math.min(3, Number(req.body?.voiceGain) || 1.4));
+    const fitCueWindow = parseBool(req.body?.fitCueWindow, true);
     const wantVoice =
       voiceSource === 'custom'
         ? Boolean(voiceFile)
@@ -264,6 +267,9 @@ app.post('/api/narration/video', uploadVideoAndVoice, async (req, res) => {
         customVoicePath: voiceSource === 'custom' ? voiceFile.path : null,
         cloneRefPath: voiceSource === 'clone' ? cloneRefFile.path : null,
         cloneRefText,
+        cloneNfe,
+        voiceGain,
+        fitCueWindow,
         audioMode: audioMode === 'mix' ? 'mix' : 'replace',
         videoVolume,
         audioVolume,
@@ -351,7 +357,7 @@ function respondError(res, e) {
   const payload = { error: message };
   if (/本地声音克隆超时|已等待 .* 分钟/i.test(message)) {
     payload.hint =
-      'CPU 克隆很慢（模型只加载一次，但每句仍可能要十几分钟）。请缩短旁白、减少句数，或使用 NVIDIA GPU；页面可一直开着等。';
+      'CPU 克隆很慢（模型只加载一次，但每句仍可能要十几～几十分钟）。请缩短旁白、减少句数，或使用 NVIDIA GPU；有进度时请继续等，勿关页面。';
   } else if (/1455|页面文件|内存不足|进程崩溃|进程异常退出/i.test(message)) {
     payload.hint =
       '本机内存不够跑 F5-TTS（模型已在本地）。请关掉浏览器等程序，或增大 Windows 页面文件后重试。';

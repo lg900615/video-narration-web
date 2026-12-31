@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import './App.css';
 
-const DEFAULT_TOPIC = '三分钟讲清 RAG 是什么，面向完全新手';
+const DEFAULT_TOPIC = '';
 const STORAGE_KEY = 'koubotai.settings.v1';
 
 const FALLBACK_CHAT = [
@@ -107,6 +107,14 @@ export default function App() {
   const [voiceAudioFile, setVoiceAudioFile] = useState(null);
   const [cloneRefFile, setCloneRefFile] = useState(null);
   const [cloneRefText, setCloneRefText] = useState(saved.cloneRefText || '');
+  const [cloneNfe, setCloneNfe] = useState(
+    [4, 8, 16].includes(Number(saved.cloneNfe)) ? Number(saved.cloneNfe) : 8
+  );
+  const [voiceGain, setVoiceGain] = useState(() => {
+    const g = Number(saved.voiceGain);
+    return Number.isFinite(g) && g >= 0.5 && g <= 3 ? g : 1.4;
+  });
+  const [fitCueWindow, setFitCueWindow] = useState(saved.fitCueWindow !== false);
   const [voiceCloneReady, setVoiceCloneReady] = useState(false);
   const [transcribeCustomVoice, setTranscribeCustomVoice] = useState(
     saved.transcribeCustomVoice === true
@@ -207,6 +215,10 @@ export default function App() {
       ttsVoice,
       transcribeCustomVoice,
       cloneRefText,
+      cloneNfe,
+      voiceGain,
+      fitCueWindow,
+      audioMode,
       ...extra,
     };
   }
@@ -297,6 +309,9 @@ export default function App() {
         form.append('voiceSource', voiceSource);
         form.append('transcribeCustomVoice', String(transcribeCustomVoice));
         form.append('cloneRefText', cloneRefText);
+        form.append('cloneNfe', String(cloneNfe));
+        form.append('voiceGain', String(voiceGain));
+        form.append('fitCueWindow', String(fitCueWindow));
         form.append('audioMode', audioMode);
         form.append('maxFrames', String(maxFrames));
         form.append('frameStrategy', frameStrategy);
@@ -694,7 +709,7 @@ export default function App() {
                     <>
                       <p className="hint">
                         {voiceCloneReady
-                          ? '本地 F5-TTS：CPU 很慢（整段旁白可能要 1~数小时，请耐心等，勿关页面）。建议空出 ≥3GB 内存；参考文案可留空自动转写。'
+                          ? '本地 F5-TTS：CPU 很慢（整段旁白可能要 1~数小时）。音质依赖参考录音：请用安静环境、人声清晰、8~15 秒口播，并尽量手填参考文案；旁白用法请选「替换原声」。'
                           : '尚未安装本地克隆引擎。请先 npm run voice-clone:install，再 npm run voice-clone:prefetch'}
                       </p>
                       <label htmlFor="cloneRef">参考录音（8~15 秒清晰口播，不要音效）</label>
@@ -721,6 +736,43 @@ export default function App() {
                         不是填要生成的旁白稿。这里只描述「参考录音里说了什么」，用来提取你的音色；旁白稿仍由 AI
                         按视频生成。
                       </p>
+                      <div className="settings-grid compact">
+                        <div>
+                          <label htmlFor="cloneNfe">克隆音质（采样步）</label>
+                          <select
+                            id="cloneNfe"
+                            value={cloneNfe}
+                            onChange={(e) => setCloneNfe(Number(e.target.value) || 8)}
+                          >
+                            <option value={4}>更快 · 4（更糊）</option>
+                            <option value={8}>标准 · 8（推荐）</option>
+                            <option value={16}>更清晰 · 16（更慢）</option>
+                          </select>
+                          <p className="hint">步数越高越清晰，CPU 越慢。</p>
+                        </div>
+                        <div>
+                          <label htmlFor="voiceGainClone">旁白响度</label>
+                          <select
+                            id="voiceGainClone"
+                            value={String(voiceGain)}
+                            onChange={(e) => setVoiceGain(Number(e.target.value) || 1.4)}
+                          >
+                            <option value="1">正常 · 1.0</option>
+                            <option value="1.4">偏响 · 1.4（推荐）</option>
+                            <option value="2">很响 · 2.0</option>
+                            <option value="2.5">最大 · 2.5</option>
+                          </select>
+                          <p className="hint">成片里旁白音量倍率。</p>
+                        </div>
+                      </div>
+                      <label className="check">
+                        <input
+                          type="checkbox"
+                          checked={fitCueWindow}
+                          onChange={(e) => setFitCueWindow(e.target.checked)}
+                        />
+                        防叠句：句长超出时间窗时略加速并裁进窗口（更清楚，语速可能稍快）
+                      </label>
                     </>
                   ) : null}
 
@@ -802,6 +854,21 @@ export default function App() {
                         <option value="mix">混音（压低原声）</option>
                       </select>
                     </div>
+                    {voiceSource !== 'clone' ? (
+                      <div>
+                        <label htmlFor="voiceGain">旁白响度</label>
+                        <select
+                          id="voiceGain"
+                          value={String(voiceGain)}
+                          onChange={(e) => setVoiceGain(Number(e.target.value) || 1.4)}
+                        >
+                          <option value="1">正常 · 1.0</option>
+                          <option value="1.4">偏响 · 1.4（推荐）</option>
+                          <option value="2">很响 · 2.0</option>
+                          <option value="2.5">最大 · 2.5</option>
+                        </select>
+                      </div>
+                    ) : null}
                   </div>
                 </>
               ) : null}
