@@ -26,8 +26,7 @@ await fs.mkdir(UPLOAD_DIR, { recursive: true });
 
 const upload = multer({
   dest: UPLOAD_DIR,
-  // 不限制时长；体积上限放宽到约 1GB，避免长视频上传被拒
-  limits: { fileSize: 1024 * 1024 * 1024 },
+  // 不限制时长与上传体积（仍受本机磁盘 / 浏览器超时约束）
 });
 const uploadVideoAndVoice = upload.fields([
   { name: 'video', maxCount: 1 },

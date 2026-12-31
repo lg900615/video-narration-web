@@ -540,7 +540,7 @@ export default function App() {
             </>
           ) : (
             <>
-              <label htmlFor="video">上传视频（不限时长）</label>
+              <label htmlFor="video">上传视频（不限时长 / 体积）</label>
               <input
                 id="video"
                 type="file"
