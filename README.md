@@ -27,7 +27,7 @@ npm run dev
 浏览器打开：**http://127.0.0.1:5173/**  
 API：**http://127.0.0.1:5174/**
 
-成片抽帧、本地「我的声音」等依赖安装，请看 [SETUP.md](SETUP.md)。
+成片抽帧、本地「我的声音」等依赖安装、**各工具下载地址**，请看 [SETUP.md](SETUP.md)（含 Node / ffmpeg / Python / PyTorch / 模型镜像一览表）。
 
 ## 环境变量
 
